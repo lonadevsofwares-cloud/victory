@@ -196,17 +196,18 @@ async function scrapeERP() {
     log("Launching Google Chrome");
 
     browser = await puppeteer.launch({
-      executablePath: CHROME_PATH,
-      headless: HEADLESS,
-      defaultViewport: null,
-      timeout: 60000,
-
-      args: [
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-dev-shm-usage",
-      ],
-    });
+  executablePath: CHROME_PATH,
+  headless: true,
+  defaultViewport: null,
+  timeout: 60000,
+  args: [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--no-default-browser-check"
+  ]
+});
 
     const page = await browser.newPage();
 
