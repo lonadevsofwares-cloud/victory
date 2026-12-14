@@ -23,8 +23,7 @@ const ERP_EMAIL = process.env.ERP_EMAIL;
 const ERP_PASSWORD = process.env.ERP_PASSWORD;
 
 const CHROME_PATH =
-  process.env.CHROME_PATH ||
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+  process.env.CHROME_PATH || puppeteer.executablePath();
 
 const HEADLESS = process.env.HEADLESS !== "false";
 
