@@ -5,97 +5,89 @@ const express = require("express");
 const puppeteer = require("puppeteer");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 
-// ============================================================
-// 1. APPLICATION CONFIGURATION
-// ============================================================
+// ==================================================
+// CONFIGURATION
+// ==================================================
 
 const app = express();
 
-app.disable("x-powered-by");
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json());
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = process.env.PORT || 3000;
 
 const ERP_URL = (process.env.ERP_URL || "").replace(/\/+$/, "");
 
-const ERP_EMAIL = process.env.ERP_EMAIL || "";
+const ERP_EMAIL = process.env.ERP_EMAIL;
 
-const ERP_PASSWORD = process.env.ERP_PASSWORD || "";
-
-const API_KEY = process.env.API_KEY || "";
+const ERP_PASSWORD = process.env.ERP_PASSWORD;
 
 const HEADLESS = process.env.HEADLESS !== "false";
 
-const CHROME_PATH = process.env.CHROME_PATH || "";
-
-// ============================================================
-// 2. ERP ENDPOINTS
-// ============================================================
-
-const LOGIN_URL =
-  "/login?redirect-to=%2Fapp%2Fpoint-of-sale";
+const ENDPOINT =
+  "/api/method/frappe.client.validate_link";
 
 const LOGIN_ENDPOINT =
   "/api/method/erpnext.selling.page.point_of_sale.point_of_sale.get_items";
 
-// ============================================================
-// 3. FILE STORAGE CONFIGURATION
-// ============================================================
-
-const DATA_DIRECTORY = path.join(__dirname, "data");
+const OUTPUT_DIRECTORY = path.join(__dirname, "data");
 
 const OUTPUT_FILE = path.join(
-  DATA_DIRECTORY,
+  OUTPUT_DIRECTORY,
   "validate-link-response.json"
 );
 
-// ============================================================
-// 4. GLOBAL STATE
-// ============================================================
+// ==================================================
+// TARGET PAYLOAD
+// ==================================================
 
+const PAYLOAD = {
+  doctype: "POS Profile",
+  docname: "M/T1 - Sakina",
+  fields: ["custom_pos_territory"],
+};
+
+// ==================================================
+// GLOBAL STATE
+// ==================================================
+
+// Prevent concurrent browser sessions.
 let scrapingPromise = null;
 
-// ============================================================
-// 5. LOGGING
-// ============================================================
+// ==================================================
+// LOGGING
+// ==================================================
 
 function log(message) {
   console.log(
-    `[${new Date().toISOString()}] ${message}`
+    `[${new Date().toLocaleString()}] ${message}`
   );
 }
 
-// ============================================================
-// 6. FILE SYSTEM HELPERS
-// ============================================================
+// ==================================================
+// FILE SYSTEM HELPERS
+// ==================================================
 
-function ensureDataDirectory() {
-  if (!fs.existsSync(DATA_DIRECTORY)) {
-    fs.mkdirSync(DATA_DIRECTORY, {
+function ensureOutputDirectory() {
+  if (!fs.existsSync(OUTPUT_DIRECTORY)) {
+    fs.mkdirSync(OUTPUT_DIRECTORY, {
       recursive: true,
     });
   }
 }
 
 function saveJSON(data) {
-  ensureDataDirectory();
+  ensureOutputDirectory();
 
   const temporaryFile = `${OUTPUT_FILE}.tmp`;
 
   fs.writeFileSync(
     temporaryFile,
     JSON.stringify(data, null, 2),
-    {
-      encoding: "utf8",
-      mode: 0o600,
-    }
+    "utf8"
   );
 
   fs.renameSync(temporaryFile, OUTPUT_FILE);
-
-  log("ERP session successfully saved to JSON");
 }
 
 function readJSON() {
@@ -114,7 +106,6 @@ function readJSON() {
     if (
       !data ||
       data.success !== true ||
-      data.authenticated !== true ||
       typeof data.COOKIE !== "string" ||
       !data.COOKIE ||
       typeof data.CSRF_TOKEN !== "string" ||
@@ -126,89 +117,33 @@ function readJSON() {
     return data;
 
   } catch (error) {
-    log(`Cache read error: ${error.message}`);
+    log(`JSON read error: ${error.message}`);
 
     return null;
   }
 }
 
-// ============================================================
-// 7. CONFIGURATION VALIDATION
-// ============================================================
+// ==================================================
+// REQUEST HELPERS
+// ==================================================
 
-function validateConfiguration() {
-  if (!ERP_URL) {
-    throw new Error("ERP_URL is missing");
-  }
+function parsePayload(postData) {
+  const params = new URLSearchParams(postData || "");
 
-  if (!ERP_EMAIL) {
-    throw new Error("ERP_EMAIL is missing");
-  }
+  const result = Object.fromEntries(params.entries());
 
-  if (!ERP_PASSWORD) {
-    throw new Error("ERP_PASSWORD is missing");
-  }
-
-  try {
-    new URL(ERP_URL);
-  } catch {
-    throw new Error("ERP_URL is not a valid URL");
-  }
-}
-
-// ============================================================
-// 8. CHROME RESOLUTION
-// ============================================================
-
-async function resolveChromePath() {
-  log("Resolving Puppeteer Chrome executable");
-
-  // An explicitly configured path takes precedence.
-  if (CHROME_PATH) {
-    if (!fs.existsSync(CHROME_PATH)) {
-      throw new Error(
-        `Configured CHROME_PATH does not exist: ${CHROME_PATH}`
-      );
+  if (typeof result.fields === "string") {
+    try {
+      result.fields = JSON.parse(result.fields);
+    } catch {
+      // Keep original value.
     }
-
-    return CHROME_PATH;
   }
 
-  // Supports both synchronous and asynchronous
-  // executablePath implementations.
-  const executablePath = await Promise.resolve(
-    puppeteer.executablePath()
-  );
-
-  if (
-    typeof executablePath !== "string" ||
-    !executablePath
-  ) {
-    throw new Error(
-      "Puppeteer did not return a valid Chrome executable path"
-    );
-  }
-
-  if (!fs.existsSync(executablePath)) {
-    throw new Error(
-      `Puppeteer Chrome was not installed. Expected executable: ${executablePath}. Check the Render deployment logs and browser installation.`
-    );
-  }
-
-  log(`Chrome executable found: ${executablePath}`);
-
-  return executablePath;
+  return result;
 }
-
-// ============================================================
-// 9. REQUEST HELPERS
-// ============================================================
 
 function getHeader(headers, name) {
-  if (!headers) {
-    return null;
-  }
-
   const key = Object.keys(headers).find(
     (header) =>
       header.toLowerCase() === name.toLowerCase()
@@ -217,92 +152,46 @@ function getHeader(headers, name) {
   return key ? headers[key] : null;
 }
 
-// ============================================================
-// 10. API AUTHENTICATION
-// ============================================================
+// ==================================================
+// ERP CONFIGURATION VALIDATION
+// ==================================================
 
-function authenticateAPI(req, res, next) {
-  if (!API_KEY) {
-    return res.status(503).json({
-      success: false,
-      message: "API_KEY is not configured on the server",
-    });
+function validateConfiguration() {
+  if (!ERP_URL || !ERP_EMAIL || !ERP_PASSWORD) {
+    throw new Error(
+      "Missing ERP_URL, ERP_EMAIL or ERP_PASSWORD in .env"
+    );
   }
 
-  const suppliedKey =
-    req.get("x-api-key") ||
-    (req.get("authorization") || "")
-      .replace(/^Bearer\s+/i, "");
-
-  if (!suppliedKey) {
-    return res.status(401).json({
-      success: false,
-      message: "API key required",
-    });
-  }
-
-  const expected = Buffer.from(API_KEY);
-  const supplied = Buffer.from(suppliedKey);
-
-  if (
-    expected.length !== supplied.length ||
-    !crypto.timingSafeEqual(expected, supplied)
-  ) {
-    return res.status(403).json({
-      success: false,
-      message: "Invalid API key",
-    });
-  }
-
-  next();
 }
 
-// ============================================================
-// 11. ERP SCRAPING FUNCTION
-// ============================================================
+// ==================================================
+// SCRAPING FUNCTION
+// ==================================================
 
 async function scrapeERP() {
   let browser;
 
   try {
-    // --------------------------------------------------------
-    // STEP 1: VALIDATE CONFIGURATION
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 1. VALIDATE CONFIGURATION
+    // ----------------------------------------------
 
     validateConfiguration();
 
-    log("========================================");
-    log("STARTING ERP AUTHENTICATION");
-    log("========================================");
+    log("Starting ERP integration");
 
-    // --------------------------------------------------------
-    // STEP 2: RESOLVE CHROME
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 2. LAUNCH CHROME
+    // ----------------------------------------------
 
-    const chromePath = await resolveChromePath();
-
-    // --------------------------------------------------------
-    // STEP 3: LAUNCH BROWSER
-    // --------------------------------------------------------
-
-    log("Launching headless Chrome");
+    log("Launching Google Chrome");
 
     browser = await puppeteer.launch({
-      executablePath: chromePath,
-
-      headless: HEADLESS,
-
-      defaultViewport: {
-        width: 1440,
-        height: 900,
-      },
-
+      headless: false,
+      defaultViewport: null,
       timeout: 60000,
-
       args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
         "--no-first-run",
         "--no-default-browser-check",
       ],
@@ -314,17 +203,16 @@ async function scrapeERP() {
 
     page.setDefaultNavigationTimeout(90000);
 
-    // --------------------------------------------------------
-    // STEP 4: OPEN ERP LOGIN PAGE
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 3. OPEN ERP LOGIN PAGE
+    // ----------------------------------------------
 
     log("Opening ERP login page");
 
     await page.goto(
-      `${ERP_URL}${LOGIN_URL}`,
+      `${ERP_URL}/login?redirect-to=%2Fapp%2Fpoint-of-sale`,
       {
         waitUntil: "domcontentloaded",
-        timeout: 90000,
       }
     );
 
@@ -332,9 +220,9 @@ async function scrapeERP() {
       visible: true,
     });
 
-    // --------------------------------------------------------
-    // STEP 5: ENTER LOGIN CREDENTIALS
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 4. ENTER CREDENTIALS
+    // ----------------------------------------------
 
     log("Entering ERP credentials");
 
@@ -342,21 +230,18 @@ async function scrapeERP() {
 
     await page.locator("#login_password").fill(ERP_PASSWORD);
 
-    // --------------------------------------------------------
-    // STEP 6: WAIT FOR AUTHENTICATED ERP REQUEST
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 5. WAIT FOR AUTHENTICATED ERP REQUEST
+    // ----------------------------------------------
 
-    log("Waiting for ERP POS request");
+    log("Waiting for ERP authentication");
 
     const responsePromise = page.waitForResponse(
-      (response) => {
-        return (
-          response.url().includes(LOGIN_ENDPOINT) &&
-          response.request().method() === "POST"
-        );
-      },
+      (response) =>
+        response.url().includes(LOGIN_ENDPOINT) &&
+        response.request().method() === "POST",
       {
-        timeout: 90000,
+        timeout: 60000,
       }
     );
 
@@ -364,15 +249,15 @@ async function scrapeERP() {
 
     const response = await responsePromise;
 
-    // --------------------------------------------------------
-    // STEP 7: VALIDATE RESPONSE
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 6. VALIDATE LOGIN RESPONSE
+    // ----------------------------------------------
 
-    log(`ERP HTTP status: ${response.status()}`);
+    log("ERP response received");
 
     if (!response.ok()) {
       throw new Error(
-        `ERP login request failed with HTTP ${response.status()}`
+        `ERP authentication failed: HTTP ${response.status()}`
       );
     }
 
@@ -382,23 +267,68 @@ async function scrapeERP() {
       loginData = await response.json();
     } catch {
       throw new Error(
-        "ERP returned an invalid JSON response"
+        "Invalid ERP login response"
       );
     }
 
-    // --------------------------------------------------------
-    // STEP 8: EXTRACT REQUEST HEADERS
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 7. EXTRACT REQUEST DETAILS
+    // ----------------------------------------------
 
     const request = response.request();
 
     const requestHeaders = request.headers();
 
-    // --------------------------------------------------------
-    // STEP 9: EXTRACT ERP COOKIES
-    // --------------------------------------------------------
+    const requestURL = new URL(request.url());
 
-    log("Extracting ERP session cookies");
+    const requestDetails = {
+      url: request.url(),
+
+      method: request.method(),
+
+      headers: requestHeaders,
+
+      payload: parsePayload(request.postData()),
+
+      http2PseudoHeaders: {
+        ":authority": requestURL.host,
+        ":method": request.method(),
+        ":path": requestURL.pathname + requestURL.search,
+        ":scheme": requestURL.protocol.replace(":", ""),
+      },
+    };
+
+    // ----------------------------------------------
+    // 8. EXTRACT RESPONSE DETAILS
+    // ----------------------------------------------
+
+    const responseHeaders = response.headers();
+
+    const responseHeadersArray =
+      typeof response.headersArray === "function"
+        ? await response.headersArray()
+        : Object.entries(responseHeaders).map(
+          ([name, value]) => ({
+            name,
+            value,
+          })
+        );
+
+    const responseDetails = {
+      status: response.status(),
+
+      statusText: response.statusText(),
+
+      headers: responseHeaders,
+
+      headersArray: responseHeadersArray,
+    };
+
+    // ----------------------------------------------
+    // 9. EXTRACT SESSION COOKIES
+    // ----------------------------------------------
+
+    log("Extracting authenticated session");
 
     const cookies = await page
       .browserContext()
@@ -412,9 +342,22 @@ async function scrapeERP() {
       (cookie) => cookie.name === "csrf_token"
     );
 
-    // --------------------------------------------------------
-    // STEP 10: VALIDATE SESSION
-    // --------------------------------------------------------
+    const csrfToken =
+      getHeader(
+        requestHeaders,
+        "x-frappe-csrf-token"
+      ) ||
+      (await page.evaluate(
+        () => window.csrf_token || null
+      )) ||
+      csrfCookie?.value ||
+      null;
+
+    const cookieHeader =
+      getHeader(requestHeaders, "cookie") ||
+      cookies
+        .map((cookie) => `${cookie.name}=${cookie.value}`)
+        .join("; ");
 
     const authenticated = Boolean(
       sidCookie?.value &&
@@ -427,46 +370,15 @@ async function scrapeERP() {
       );
     }
 
-    // --------------------------------------------------------
-    // STEP 11: EXTRACT CSRF TOKEN
-    // --------------------------------------------------------
-
-    const csrfToken =
-      getHeader(
-        requestHeaders,
-        "x-frappe-csrf-token"
-      ) ||
-      (await page.evaluate(() => {
-        return window.csrf_token || null;
-      })) ||
-      csrfCookie?.value ||
-      null;
-
     if (!csrfToken) {
       throw new Error(
         "ERP authentication failed: CSRF token not found"
       );
     }
 
-    // --------------------------------------------------------
-    // STEP 12: BUILD COOKIE HEADER
-    // --------------------------------------------------------
-
-    const cookieHeader = cookies
-      .map((cookie) => {
-        return `${cookie.name}=${cookie.value}`;
-      })
-      .join("; ");
-
-    if (!cookieHeader) {
-      throw new Error(
-        "No ERP cookies were extracted"
-      );
-    }
-
-    // --------------------------------------------------------
-    // STEP 13: BUILD RESULT
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 10. BUILD RESULT
+    // ----------------------------------------------
 
     const result = {
       success: true,
@@ -488,53 +400,68 @@ async function scrapeERP() {
 
         csrfAvailable: Boolean(csrfToken),
 
-        cookieCount: cookies.length,
+        cookies: cookies.map((cookie) => ({
+          name: cookie.name,
+          value: cookie.value,
+          domain: cookie.domain,
+          path: cookie.path,
+          httpOnly: cookie.httpOnly,
+          secure: cookie.secure,
+          sameSite: cookie.sameSite,
+          expires: cookie.expires,
+        })),
       },
 
-      loginData,
+      request: requestDetails,
+
+      response: responseDetails,
     };
 
-    // --------------------------------------------------------
-    // STEP 14: SAVE JSON BEFORE RETURNING
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 11. SAVE RESULT TO JSON
+    // ----------------------------------------------
 
-    log("Saving authenticated session");
+    log("Saving ERP session to JSON");
 
     saveJSON(result);
 
-    log("========================================");
-    log("ERP AUTHENTICATION SUCCESSFUL");
-    log("========================================");
+    log("ERP authentication completed successfully");
+
+    log(`Authenticated: ${authenticated}`);
+
+    log(`SID available: ${Boolean(sidCookie?.value)}`);
+
+    log(`CSRF available: ${Boolean(csrfToken)}`);
+
+    log(`Saved: ${OUTPUT_FILE}`);
 
     return result;
 
   } catch (error) {
-    log(`SCRAPING ERROR: ${error.message}`);
+    log(`ERP ERROR: ${error.message}`);
 
     throw error;
 
   } finally {
-    // --------------------------------------------------------
-    // STEP 15: CLOSE CHROME
-    // --------------------------------------------------------
+    // ----------------------------------------------
+    // 12. CLOSE BROWSER
+    // ----------------------------------------------
 
     if (browser) {
       log("Closing Chrome");
 
-      await browser.close().catch((error) => {
-        log(`Browser close warning: ${error.message}`);
-      });
+      await browser.close().catch(() => { });
     }
   }
 }
 
-// ============================================================
-// 12. SCRAPING LOCK
-// ============================================================
+// ==================================================
+// SCRAPING LOCK
+// ==================================================
 
 async function getFreshERPData() {
   if (scrapingPromise) {
-    log("Scraping already running. Waiting for existing operation.");
+    log("Another scraping operation is running. Waiting...");
 
     return scrapingPromise;
   }
@@ -549,80 +476,82 @@ async function getFreshERPData() {
   }
 }
 
-// ============================================================
-// 13. CACHE MANAGEMENT
-// ============================================================
+// ==================================================
+// CACHE MANAGEMENT
+// ==================================================
 
 async function getERPData(forceNew = false) {
-
-  // ----------------------------------------------------------
-  // FORCE NEW REQUEST
-  // ----------------------------------------------------------
+  // ----------------------------------------------
+  // FORCE FRESH SCRAPING
+  // ----------------------------------------------
 
   if (forceNew) {
-    log("Fresh ERP session requested");
+    log("Fresh data requested");
 
-    const freshData = await getFreshERPData();
-
-    return {
-      ...freshData,
-      cached: false,
-    };
+    return await getFreshERPData();
   }
 
-  // ----------------------------------------------------------
-  // CHECK JSON CACHE
-  // ----------------------------------------------------------
+  // ----------------------------------------------
+  // CHECK EXISTING JSON
+  // ----------------------------------------------
 
   const cachedData = readJSON();
 
   if (cachedData) {
-    log("Returning saved ERP session");
+    log("Returning cached ERP session");
 
     return {
       ...cachedData,
+
       cached: true,
     };
   }
 
-  // ----------------------------------------------------------
-  // CACHE DOES NOT EXIST OR IS INVALID
-  // ----------------------------------------------------------
+  // ----------------------------------------------
+  // NO VALID CACHE: SCRAPE
+  // ----------------------------------------------
 
-  log("No valid cache found. Starting ERP authentication");
+  log("No valid cache found. Starting fresh scraping");
 
   const freshData = await getFreshERPData();
 
   return {
     ...freshData,
+
     cached: false,
   };
 }
 
-// ============================================================
-// 14. ROOT ENDPOINT
-// ============================================================
+// ==================================================
+// API ROUTES
+// ==================================================
+
+// ----------------------------------------------
+// ROOT
+// ----------------------------------------------
 
 app.get("/", (req, res) => {
   res.json({
     success: true,
 
-    message: "LONADEV ERP Integration API is running",
+    message: "ERP Integration API is running",
 
     endpoints: {
-      health: "/api/health",
       session: "/api/erp/session",
-      freshSession: "/api/erp/session?new=true",
+
+      forceNew: "/api/erp/session?new=true",
+
+      health: "/api/health",
     },
   });
 });
 
-// ============================================================
-// 15. HEALTH CHECK
-// ============================================================
+// ----------------------------------------------
+// HEALTH CHECK
+// ----------------------------------------------
 
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
+  res.json({
     success: true,
 
     status: "running",
@@ -635,62 +564,46 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// ============================================================
-// 16. ERP SESSION ENDPOINT
-// ============================================================
+// ----------------------------------------------
+// ERP SESSION ENDPOINT
+// ----------------------------------------------
 
-app.get(
-  "/api/erp/session",
-  authenticateAPI,
-  async (req, res) => {
+app.get("/api/erp/session", async (req, res) => {
+  try {
+    // new=true forces a fresh login.
+    const forceNew =
+      String(req.query.new || "").toLowerCase() === "true";
 
-    try {
-      // ------------------------------------------------------
-      // CHECK NEW QUERY PARAMETER
-      // ------------------------------------------------------
+    const result = await getERPData(forceNew);
 
-      const forceNew =
-        String(req.query.new || "").toLowerCase() === "true";
+    return res.status(200).json({
+      success: true,
 
-      // ------------------------------------------------------
-      // GET ERP DATA
-      // ------------------------------------------------------
+      cached: result.cached ?? false,
 
-      const result = await getERPData(forceNew);
+      message: result.cached
+        ? "ERP session returned from JSON cache"
+        : "ERP session retrieved successfully",
 
-      // ------------------------------------------------------
-      // RETURN RESPONSE
-      // ------------------------------------------------------
+      data: result,
+    });
 
-      return res.status(200).json({
-        success: true,
+  } catch (error) {
+    log(`API ERROR: ${error.message}`);
 
-        cached: result.cached,
+    return res.status(500).json({
+      success: false,
 
-        message: result.cached
-          ? "ERP session returned from JSON cache"
-          : "Fresh ERP session retrieved and saved successfully",
+      message: "Failed to retrieve ERP session",
 
-        data: result,
-      });
-
-    } catch (error) {
-      log(`API ERROR: ${error.message}`);
-
-      return res.status(502).json({
-        success: false,
-
-        message: "Failed to retrieve ERP session",
-
-        error: error.message,
-      });
-    }
+      error: error.message,
+    });
   }
-);
+});
 
-// ============================================================
-// 17. 404 HANDLER
-// ============================================================
+// ==================================================
+// 404 HANDLER
+// ==================================================
 
 app.use((req, res) => {
   res.status(404).json({
@@ -700,12 +613,12 @@ app.use((req, res) => {
   });
 });
 
-// ============================================================
-// 18. GLOBAL ERROR HANDLER
-// ============================================================
+// ==================================================
+// GLOBAL ERROR HANDLER
+// ==================================================
 
 app.use((error, req, res, next) => {
-  log(`Unhandled application error: ${error.message}`);
+  log(`Unhandled error: ${error.message}`);
 
   if (res.headersSent) {
     return next(error);
@@ -718,29 +631,22 @@ app.use((error, req, res, next) => {
   });
 });
 
-// ============================================================
-// 19. START EXPRESS SERVER
-// ============================================================
+// ==================================================
+// START SERVER
+// ==================================================
 
-app.listen(PORT, "0.0.0.0", () => {
+app.listen(PORT, () => {
+  log("========================================");
 
-  log("============================================");
+  log("ERP EXPRESS API STARTED");
 
-  log("LONADEV ERP EXPRESS API STARTED");
+  log("========================================");
 
-  log("============================================");
+  log(`Server: http://localhost:${PORT}`);
 
-  log(`Port: ${PORT}`);
+  log(`Session: http://localhost:${PORT}/api/erp/session`);
 
-  log(`ERP URL: ${ERP_URL || "Not configured"}`);
+  log(`Fresh: http://localhost:${PORT}/api/erp/session?new=true`);
 
-  log("Headless mode: " + HEADLESS);
-
-  log("Session endpoint: /api/erp/session");
-
-  log("Fresh endpoint: /api/erp/session?new=true");
-
-  log("Health endpoint: /api/health");
-
-  log("============================================");
+  log("========================================");
 });
