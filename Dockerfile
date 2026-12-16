@@ -1,4 +1,5 @@
 
+
 FROM ghcr.io/puppeteer/puppeteer:26.1.0
 
 WORKDIR /usr/src/app
@@ -9,4 +10,5 @@ RUN npm ci
 
 COPY . .
 
-CMD ["node", "--init", "server.js"]
+CMD ["node", "server.js"]
+
