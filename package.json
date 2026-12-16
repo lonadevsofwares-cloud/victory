@@ -4,6 +4,7 @@
   "description": "ERP session integration AP",
   "main": "server.js",
   "scripts": {
+    "postinstall": "puppeteer browsers install chrome",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },
