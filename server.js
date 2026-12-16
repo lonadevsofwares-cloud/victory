@@ -5,12 +5,23 @@ const express = require("express");
 const puppeteer = require("puppeteer");
 const fs = require("fs");
 const path = require("path");
+const cors = require("cors");
 
 // ==================================================
 // CONFIGURATION
 // ==================================================
 
 const app = express();
+
+app.use(cors({
+  origin: "*",
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "X-API-Key",
+  ],
+}));
 
 app.use(express.json());
 
