@@ -192,13 +192,12 @@ async function scrapeERP() {
       defaultViewport: null,
       timeout: 60000,
       args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--no-zygote",
-      ],
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--no-first-run",
+    "--no-default-browser-check",
+  ],
     });
 
     const page = await browser.newPage();
