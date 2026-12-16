@@ -188,7 +188,7 @@ async function scrapeERP() {
     log("Launching Google Chrome");
 
     browser = await puppeteer.launch({
-      executablePath: process.env.NODE_ENV === 'production' ? process.env.PUPPETEER_EXECUTABLE_PATH : PUPPETEER.executablePath(),
+      executablePath:   process.env.PUPPETEER_EXECUTABLE_PATH || puppeteer.executablePath(),
       headless: false,
       defaultViewport: null,
       timeout: 60000,
